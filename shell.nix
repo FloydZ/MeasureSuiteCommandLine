@@ -73,7 +73,7 @@ let
         source ./$VENV/bin/activate
         export PYTHONPATH=$PYTHONPATH:`pwd`/$VENV/${myPython.sitePackages}/
         ./build.sh
-        pip install -e .
+        python -m pip install -e .
     '';
   };
 in shell

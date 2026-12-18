@@ -16,19 +16,26 @@ pip install -e ".[dev]"
 pytest
 ```
 and that should do it. The python package looks for the `ms` binary in
-`deps/MeasureSuite/ms`; set `MS_BINARY=/path/to/ms` to use a different one. If you have `nix` install you can alternatively run:
+`deps/MeasureSuite/ms`; set `MS_BINARY=/path/to/ms` to use a different one.
+
+When installed without a checkout (e.g. `pip install MeasureSuiteCommandLine`)
+the package does not contain the `ms` binary: build
+[MeasureSuite](https://github.com/0xADE1A1DE/MeasureSuite) and either put `ms`
+on your `PATH` or set `MS_BINARY`.
+
+If you have `nix` installed you can alternatively run:
 ```bash
 git clone --recursive https://github.com/FloydZ/MeasureSuiteCommandLine
 cd MeasureSuiteCommandLine
 nix-shell
 ```
-NOTE: currently the nix approach is broken, as the relative import from git 
-via `requirements` is not possible.
+which builds everything (`./build.sh`) and installs the package into `.venv`.
 
-C Interface (experimental, not built by `build.sh`)
+C Interface
 ----
-Build it with `mkdir build && cd build && cmake .. && make`. Then a binary
-`main` is available in `build`. Use it like so:
+After `./build.sh`, build it with `cmake -S . -B build && cmake --build build`
+(tests: `ctest --test-dir build`). Then a binary `main` is available in
+`build`. Use it like so:
 
 ```bash
 ./main "#include <stdint.h>
@@ -38,26 +45,15 @@ void add_two_numbers(uint64_t *o, const uint64_t *i0, const uint64_t *i1) {
 add rax, [rdx] 
 mov [rdi], rax
 ret
-"
+" add_two_numbers 1 2 1
 ```
-
-After everything run successful you should see the output:
-```json    
-{
-"stats":
-  {
-   "countA": 1,
-   "countB": 1,
-   "chunksA": 0,
-   "chunksB": 0,
-   "batchSize": 1,
-   "numBatches": 1,
-   "runtime": 0,
-   "runOrder": "ba",
-   "checkResult": true
-   },
-"times": [[-1,4792,1196],[798,-1,771]]
-}
+The arguments are: `c_code` `asm_code` `symbol` `arg_width` `arg_num_in`
+`arg_num_out`. The C code is compiled into a shared object and measured
+against the assembly. The output is the JSON of `MeasureSuite`:
+```json
+{"stats":{"numFunctions":2,"runtime":0,"incorrect":0,"timer":"PMC"},
+ "functions":[{"type":"SHARED_OBJECT"},{"type":"ASM", "chunks":0}],
+ "cycles":[[1012,998,...],[1003,1001,...]]}
 ```
 
 Python Wrapper:

@@ -4,6 +4,7 @@ contains helper functions for the `MS` wrapper
 """
 from pathlib import Path
 from typing import List, Union, Tuple, Any
+import contextlib
 import os
 import logging
 import subprocess
@@ -41,6 +42,13 @@ def _global_function(file: str) -> str:
     names = [line.split()[2] for line in p.stdout.splitlines()
              if len(line.split()) == 3 and line.split()[1] == "T"]
     return names[0] if len(names) == 1 else ""
+
+
+def _remove_files(files: List[str]):
+    """ deletes all `files`, ignores already deleted ones """
+    for file in files:
+        with contextlib.suppress(OSError):
+            os.remove(file)
 
 
 def _write_tmp_file(data: str, suffix=".asm") -> Tuple[bool, str]:

@@ -12,7 +12,10 @@ cd ../../
 
 # build MeasureSuite
 cd deps/MeasureSuite
-# apply the patch only once
+# start from the upstream sources, so an updated patch always applies
+git checkout -- . 2>/dev/null || true
 git apply --reverse --check ../measuresuite.patch 2>/dev/null || git apply ../measuresuite.patch
+# the top-level Makefile never rebuilds the library, so build it first
+make -C lib libmeasuresuite.a libmeasuresuite.so
 make
 cd ../../

@@ -80,3 +80,58 @@ diff --git a/lib/src/alloc_helper.c b/lib/src/alloc_helper.c
    return 0;
  }
  
+@@ -75,7 +64,7 @@ int realloc_rwx_or_fail(struct measuresuite *ms, void **dest, size_t old_len,
+     return 1;
+   }
+ 
+-  return map_rwx(ms, *dest, new_len);
++  return map_rwx(ms, dest, new_len);
+ }
+ 
+ int unmap(struct measuresuite *ms, void *dest, size_t old_len) {
+diff --git a/lib/src/loader.c b/lib/src/loader.c
+--- a/lib/src/loader.c
++++ b/lib/src/loader.c
+@@ -78,6 +78,10 @@ static int create_new_function(measuresuite_t ms, enum load_type type,
+ 
+     new->code_size_bytes =
+         code_size_bytes == 0 ? DEFAULT_CODE_SIZE : code_size_bytes;
++    // AssemblyLine needs at least 20 bytes, even for e.g. "ret"
++    if (type == ASM) {
++      new->code_size_bytes += 64;
++    }
+     if (map_rwx(ms, (void **)&new->code, new->code_size_bytes)) {
+       return 1;
+     }
+@@ -187,7 +191,7 @@ int load_file(measuresuite_t ms, enum load_type type, const char *filename,
+   struct function_tuple *fct = &ms->functions[*id];
+   /** make sure we got enough space in case we are re-using */
+   if (fct->code_size_bytes < size) {
+-    if (realloc_rwx_or_fail(ms, fct->code, fct->code_size_bytes, size)) {
++    if (realloc_rwx_or_fail(ms, &fct->code, fct->code_size_bytes, size)) {
+       return 1;
+     }
+     fct->code_size_bytes = size;
+@@ -238,7 +242,7 @@ int load_data(measuresuite_t ms, enum load_type type, const uint8_t *data,
+   struct function_tuple *fct = &ms->functions[*id];
+   /** make sure we got enough space in case we are re-using */
+   if (fct->code_size_bytes < data_len) {
+-    if (realloc_rwx_or_fail(ms, fct->code, fct->code_size_bytes, data_len)) {
++    if (realloc_rwx_or_fail(ms, &fct->code, fct->code_size_bytes, data_len)) {
+       return 1;
+     }
+     fct->code_size_bytes = data_len;
+diff --git a/lib/src/timer.c b/lib/src/timer.c
+--- a/lib/src/timer.c
++++ b/lib/src/timer.c
+@@ -65,7 +65,9 @@ static void init_fdperf(volatile struct measuresuite *ms) {
+   ms->timer.fdperf = get_fdperf(&attr);
+   DEBUG("fdperf for the PERF Event page: %d.\n", ms->timer.fdperf);
+ 
+-  if (ms->timer.fdperf == -1) {
++  // the raw syscall returns -errno on failure, not -1
++  if (ms->timer.fdperf < 0) {
++    ms->timer.fdperf = -1;
+     return;
+   }
+   ms->timer.buf = mmap(NULL, sysconf(_SC_PAGESIZE), PROT_READ, MAP_SHARED,

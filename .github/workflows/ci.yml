@@ -34,3 +34,9 @@ jobs:
 
       - name: Test
         run: pytest -v
+
+      - name: Build and test the C interface
+        run: |
+          cmake -S . -B build
+          cmake --build build
+          ctest --test-dir build --output-on-failure

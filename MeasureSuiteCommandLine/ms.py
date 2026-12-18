@@ -4,20 +4,47 @@
 import logging
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Union, List, Tuple
 import subprocess
+import weakref
 from types import SimpleNamespace
-from .helper import _check_if_files_exists, _compile, _global_function, _write_tmp_file
+from .helper import _check_if_files_exists, _compile, _global_function, _remove_files, _write_tmp_file
+
+
+# on hybrid Intel CPUs the cycle counter of `ms` only counts on these (P-)cores
+HYBRID_CPUS = "/sys/devices/cpu_core/cpus"
+
+
+def _counting_cpus() -> set:
+    """ CPUs listed in `HYBRID_CPUS` (e.g. "0-7,12"), empty if not a hybrid CPU """
+    try:
+        text = Path(HYBRID_CPUS).read_text().strip()
+    except OSError:
+        return set()
+    cpus = set()
+    for part in text.split(","):
+        lo, _, hi = part.partition("-")
+        cpus.update(range(int(lo), int(hi or lo) + 1))
+    return cpus
+
+
+def _find_binary() -> str:
+    """ `$MS_BINARY`, else the `ms` built by `build.sh`, else `ms` on the PATH """
+    if "MS_BINARY" in os.environ:
+        return os.environ["MS_BINARY"]
+    local = Path(__file__).resolve().parent.parent / "deps" / "MeasureSuite" / "ms"
+    if local.exists():
+        return str(local)
+    return shutil.which("ms") or str(local)
 
 
 class MS:
     """
     wrapper around the `ms` binary
     """
-    BINARY_PATH = os.environ.get(
-        "MS_BINARY",
-        str(Path(__file__).resolve().parent.parent / "deps" / "MeasureSuite" / "ms"))
+    BINARY_PATH = _find_binary()
 
     def __init__(self, files: Union[List[str], List[Path]],
                  symbol_: str = ""):
@@ -36,9 +63,13 @@ class MS:
         self.__files: List[str] = []
         self.__error = False
 
+        # temp files created by this object, deleted when it is garbage collected
+        self.__tmp_files: List[str] = []
+        weakref.finalize(self, _remove_files, self.__tmp_files)
+
         if not os.path.exists(MS.BINARY_PATH):
             self.__error = True
-            logging.error("ms binary not found")
+            logging.error("ms binary not found: %s, run ./build.sh or set MS_BINARY", MS.BINARY_PATH)
             return
 
         if len(files) < 1:
@@ -52,7 +83,13 @@ class MS:
             if isinstance(file, Path):
                 file = str(file.absolute())
             elif not os.path.isfile(file):
+                # a single line ending in a known extension is a mistyped path, not assembly
+                if "\n" not in file and os.path.splitext(file)[1] in self.__supported_file_types:
+                    self.__error = True
+                    logging.error("file not found: %s", file)
+                    return
                 b, file = _write_tmp_file(file, ".asm")
+                self.__tmp_files.append(file)
                 if not b:
                     self.__error = True
                     logging.error("could not write assembly")
@@ -73,21 +110,24 @@ class MS:
                 logging.error(".so library but no symbol given")
                 return
 
-            # compile given c/gas files, `ms` only accepts .o/.so/.asm/.bin
-            if file_extension in (".c", ".s"):
+            # compile c/gas files and link .o files into a shared object:
+            # `ms` does not apply relocations when it loads a .o itself
+            if file_extension in (".c", ".s", ".o"):
                 b, shared_object = _compile(file)
-                if not b:
+                self.__tmp_files.append(shared_object)
+                symbol = self.__symbol or (_global_function(shared_object) if b else "")
+                if not b or len(symbol) == 0:
+                    if file_extension == ".o":
+                        # e.g. non-PIC object: let `ms` load it directly
+                        logging.warning("%s: loaded without relocations", file)
+                        continue
                     self.__error = True
+                    logging.error("%s: cannot find a unique function, pass `symbol_`", file)
                     return
-                self.__files[i] = shared_object
 
                 # `ms` needs the symbol to load a .so
-                if len(self.__symbol) == 0:
-                    self.__symbol = _global_function(shared_object)
-                    if len(self.__symbol) == 0:
-                        self.__error = True
-                        logging.error("%s: cannot find a unique function, pass `symbol_`", file)
-                        return
+                self.__symbol = symbol
+                self.__files[i] = shared_object
 
         if len(self.__symbol) > 0:
             self.symbol(self.__symbol)
@@ -117,7 +157,10 @@ class MS:
             assert isinstance(c, str)
 
         logging.debug(cmd)
-        p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        # pin `ms` to the cores its cycle counter works on, else it measures 0
+        cpus = _counting_cpus() & os.sched_getaffinity(0)
+        p = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                           preexec_fn=(lambda: os.sched_setaffinity(0, cpus)) if cpus else None)
         if p.returncode != 0:
             logging.error("MS: couldn't execute: %s\n%s%s",
                           " ".join(cmd), p.stdout, p.stderr)

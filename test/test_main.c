@@ -17,7 +17,7 @@ const char *c_code = {"#include <stdint.h>\n"
                       "}\n"};
 
 ARG arg = {
-    .arg_width = 1,
+    .arg_width = 10, // test.c writes 10 elements
     .arg_num_in = 2,
     .arg_num_out = 1, 
     .chunksize = CHUNK_SIZE,
@@ -26,7 +26,6 @@ ARG arg = {
 };
 
 int test_asm_add_two_numbers() {
-	const char *target = "add_two_numbers";
     return bench_asm(asm_code, &arg);
 }
 
@@ -40,14 +39,19 @@ int test_object_add_two_numbers() {
 }
 
 int test_shared_object_add_two_numbers() {
-	const char *library_file = "test.so";
+	const char *library_file = "./test.so"; // dlopen needs a path
 	const char *symbol = "add_two_numbers";
 
     return bench_shared_object(library_file, symbol, &arg);
 }
 
+int test_bench_c_against_asm() {
+    return bench(c_code, asm_code, "add_two_numbers", 1, 2, 1);
+}
+
 int main() {
     if (test_asm_add_two_numbers()) { return 1; }
+    if (test_bench_c_against_asm()) { return 1; }
     if (test_object_add_two_numbers()) { return 1; }
     if (test_shared_object_add_two_numbers()) { return 1; }
 
