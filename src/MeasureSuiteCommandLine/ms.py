@@ -4,20 +4,47 @@
 import logging
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Union, List, Tuple
-from subprocess import Popen, PIPE, STDOUT
+import subprocess
+import weakref
 from types import SimpleNamespace
+from .helper import _check_if_files_exists, _compile, _global_function, _remove_files, _write_tmp_file
 
-from .helper import _check_if_files_exists, _compile, _write_tmp_file
+
+# on hybrid Intel CPUs the cycle counter of `ms` only counts on these (P-)cores
+HYBRID_CPUS = "/sys/devices/cpu_core/cpus"
+
+
+def _counting_cpus() -> set:
+    """ CPUs listed in `HYBRID_CPUS` (e.g. "0-7,12"), empty if not a hybrid CPU """
+    try:
+        text = Path(HYBRID_CPUS).read_text().strip()
+    except OSError:
+        return set()
+    cpus = set()
+    for part in text.split(","):
+        lo, _, hi = part.partition("-")
+        cpus.update(range(int(lo), int(hi or lo) + 1))
+    return cpus
+
+
+def _find_binary() -> str:
+    """ `$MS_BINARY`, else the `ms` built by `build.sh`, else `ms` on the PATH """
+    if "MS_BINARY" in os.environ:
+        return os.environ["MS_BINARY"]
+    local = Path(__file__).resolve().parent / "deps" / "MeasureSuite" / "ms"
+    if local.exists():
+        return str(local)
+    return shutil.which("ms") or str(local)
 
 
 class MS:
     """
     wrapper around the `ms` binary
     """
-    cp = os.path.dirname(os.path.realpath(__file__))
-    BINARY_PATH = cp + "/deps/MeasureSuite/ms"
+    BINARY_PATH = _find_binary()
 
     def __init__(self, files: Union[List[str], List[Path]],
                  symbol_: str = ""):
@@ -29,16 +56,20 @@ class MS:
         :param symbol_: name of the function to execute. 
             Mandatory in case a shared object is passed
         """
-        self.__symbol = ""
-        self.__supported_file_types = [".so", ".o", ".c", ".asm", ".s"]
+        self.__symbol = symbol_
+        self.__supported_file_types = [".so", ".o", ".bin", ".c", ".asm", ".s"]
         self.__cycles = []
         self.__cmd = []
         self.__files: List[str] = []
         self.__error = False
 
+        # temp files created by this object, deleted when it is garbage collected
+        self.__tmp_files: List[str] = []
+        weakref.finalize(self, _remove_files, self.__tmp_files)
+
         if not os.path.exists(MS.BINARY_PATH):
             self.__error = True
-            logging.error("ms binary not found")
+            logging.error("ms binary not found: %s, run ./build.sh or set MS_BINARY", MS.BINARY_PATH)
             return
 
         if len(files) < 1:
@@ -47,20 +78,23 @@ class MS:
             return
 
 
-        self.__files = files
-
-        # translate everything to "str"
-        for i, file in enumerate(files):
-            if not os.path.isfile(file):
-                b, f = _write_tmp_file(file, ".asm")
+        # translate everything to "str", raw assembly is written to a file
+        for file in files:
+            if isinstance(file, Path):
+                file = str(file.absolute())
+            elif not os.path.isfile(file):
+                # a single line ending in a known extension is a mistyped path, not assembly
+                if "\n" not in file and os.path.splitext(file)[1] in self.__supported_file_types:
+                    self.__error = True
+                    logging.error("file not found: %s", file)
+                    return
+                b, file = _write_tmp_file(file, ".asm")
+                self.__tmp_files.append(file)
                 if not b:
                     self.__error = True
-                    print("could not write assembly")
+                    logging.error("could not write assembly")
                     return
-                self.__files[i] = f
-
-            if isinstance(file, Path):
-                self.__files[i] = str(file.absolute())
+            self.__files.append(file)
 
         # check if files exist
         result, _ = _check_if_files_exists(self.__files, self.__supported_file_types)
@@ -69,25 +103,36 @@ class MS:
             return
 
         # check if input is correct
-        for i, file in enumerate(files):
+        for i, file in enumerate(self.__files):
             _, file_extension = os.path.splitext(file)
             if file_extension == ".so" and len(self.__symbol) == 0:
                 self.__error = True
                 logging.error(".so library but no symbol given")
                 return
 
-            # compile given c files
-            if file_extension == ".c":
-                b, object_file = _compile(file)
-                if not b:
+            # compile c/gas files and link .o files into a shared object:
+            # `ms` does not apply relocations when it loads a .o itself
+            if file_extension in (".c", ".s", ".o"):
+                b, shared_object = _compile(file)
+                self.__tmp_files.append(shared_object)
+                symbol = self.__symbol or (_global_function(shared_object) if b else "")
+                if not b or len(symbol) == 0:
+                    if file_extension == ".o":
+                        # e.g. non-PIC object: let `ms` load it directly
+                        logging.warning("%s: loaded without relocations", file)
+                        continue
                     self.__error = True
+                    logging.error("%s: cannot find a unique function, pass `symbol_`", file)
                     return
-                self.__files[i] = object_file
 
-        if len(symbol_) > 0:
-            self.symbol(symbol_)
+                # `ms` needs the symbol to load a .so
+                self.__symbol = symbol
+                self.__files[i] = shared_object
 
-    def execute(self) -> Tuple[bool, dict]:
+        if len(self.__symbol) > 0:
+            self.symbol(self.__symbol)
+
+    def execute(self) -> Tuple[bool, SimpleNamespace]:
         """
         executes the internal command
         :return 
@@ -112,21 +157,16 @@ class MS:
             assert isinstance(c, str)
 
         logging.debug(cmd)
-        print(cmd)
-        with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True,
-                   text=True, encoding="utf-8") as p:
-            p.wait()
-            assert p.stdout
-            data = p.stdout.read()
+        # pin `ms` to the cores its cycle counter works on, else it measures 0
+        cpus = _counting_cpus() & os.sched_getaffinity(0)
+        p = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                           preexec_fn=(lambda: os.sched_setaffinity(0, cpus)) if cpus else None)
+        if p.returncode != 0:
+            logging.error("MS: couldn't execute: %s\n%s%s",
+                          " ".join(cmd), p.stdout, p.stderr)
+            return (False, {})
 
-            if p.returncode != 0:
-                cmd = " ".join(cmd)
-                logging.error(f"MS: {data}, couldn't execute: {data}")
-                print(f"MS: {data}, couldn't execute: {data}")
-                return (False, {})
-
-        data = str(data).replace("b'", "").replace("\\n'", "").lstrip()
-        data = json.loads(data, object_hook=lambda d: SimpleNamespace(**d))
+        data = json.loads(p.stdout, object_hook=lambda d: SimpleNamespace(**d))
         data.cycles = [[float(b) for b in a] for a in data.cycles]
 
         self.__cycles = data.cycles
@@ -136,63 +176,38 @@ class MS:
         data.medians = [sorted(a)[len(a) // 2] for a in self.__cycles]
         return (True, data)
 
-    def run(self) -> Tuple[bool, dict]:
+    def run(self) -> Tuple[bool, SimpleNamespace]:
         """simple helper around execute"""
         return self.execute()
 
     def width(self, number: int) -> "MS":
         """ Number of elements in each array. Defaults to 10. """
-        if number < 0:
-            logging.error(number, "is negative")
-            return self
-
-        self.__cmd.append("--width " + str(number))
-        return self
+        return self._option("--width", number)
 
     def output(self, output: int) -> "MS":
         """
         Number of out-arrays. Defaults to 2.
         """
-        if output < 0:
-            logging.error(output, "is negative")
-            return self
-
-        self.__cmd.append("--out " + str(output))
-        return self
+        return self._option("--out", output)
 
     def input(self, inp: int) -> "MS":
         """
         Number of in-arrays. Defaults to 2.
         """
-        if inp < 0:
-            logging.error(inp, "is negative")
-            return self
-
-        self.__cmd.append("--in " + str(input))
-        return self
+        return self._option("--in", inp)
 
     def num_batches(self, number: int) -> "MS":
         """
         Number of batches to measure (=number of elements in each of the result
         json's cycles-property.) Defaults to 31.
         """
-        if number < 0:
-            logging.error(number, "is negative")
-            return self
-
-        self.__cmd.append("--num_batches " + str(number))
-        return self
+        return self._option("--num_batches", number)
 
     def batch_size(self, batch: int) -> "MS":
         """
         Number of iterations of each function per batch. Defaults to 150.
         """
-        if batch < 0:
-            logging.error(batch, "is negative")
-            return self
-
-        self.__cmd.append("--batch_size " + str(batch))
-        return self
+        return self._option("--batch_size", batch)
 
     def symbol(self, symbol: str) -> "MS":
         """
@@ -202,7 +217,16 @@ class MS:
         files if `symbol` omitted.
         """
         self.__symbol = symbol
-        self.__cmd.append("--symbol " + symbol)
+        self.__cmd += ["--symbol", symbol]
+        return self
+
+    def _option(self, flag: str, number: int) -> "MS":
+        """ appends `flag number` to the command, ignores negative numbers """
+        if number < 0:
+            logging.error("%s: %d is negative", flag, number)
+            return self
+
+        self.__cmd += [flag, str(number)]
         return self
 
     def check(self):
@@ -218,4 +242,5 @@ class MS:
 
     def __version__(self):
         """ returns the version """
-        return "1.0.0"
+        from . import __version__
+        return __version__

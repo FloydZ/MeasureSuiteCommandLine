@@ -1,8 +1,10 @@
+#define _DEFAULT_SOURCE // mkstemps
 #include <signal.h>//  sigaction
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h> // close, unlink
 
 #include <measuresuite.h>
 
@@ -184,82 +186,92 @@ int bench_shared_object(const char *library_path,
 	return 0;
 }
 
-/// This function compiles the given c code to a shared library.
-/// NOTE: name of the library currently NOT randomized.
-///  		The path `/tmp/measuresuite.so` is hardcoded
-/// \param lib_path return value. Must be allocated from the caller. Will
-/// 	contain the output path of the .so file
-/// \param c_code input c code.
-int compile_c_code(char *lib_path, 
+/// This function compiles the given c code to a shared library in a fresh
+/// temporary file.
+/// \param lib_path[out]: path of the .so file, at least 32 bytes. The caller
+/// 	must unlink it.
+/// \param c_code[in]: input c code.
+/// \return 0 on success
+int compile_c_code(char *lib_path,
                    const char *c_code) {
-	const char *compiler_path = "cc \0";
-	const char *compiler_flag = "-O3 -march=native -shared \0";
-	const char *c_file = "/tmp/measuresuite.c";
-	const char *out_cmd = "-o /tmp/measuresuite.so";
+	char c_file[] = "/tmp/measuresuite_XXXXXX.c";
+	int fd = mkstemps(c_file, 2);
+	if (fd == -1) {
+		perror("compile_c_code");
+		return 1;
+	}
+	FILE *f = fdopen(fd, "w");
+	if (f == NULL || fputs(c_code, f) == EOF || fclose(f) != 0) {
+		perror("compile_c_code");
+		unlink(c_file);
+		return 1;
+	}
 
-	FILE *f = fopen(c_file, "w");
-	fprintf(f, "%s", c_code);
-	fflush(f);
-	fclose(f);
+	strcpy(lib_path, "/tmp/measuresuite_XXXXXX.so");
+	fd = mkstemps(lib_path, 3);
+	if (fd == -1) {
+		perror("compile_c_code");
+		unlink(c_file);
+		return 1;
+	}
+	close(fd);
 
-	// uff explain whats happening here
-	char command[1024] = {0}, *command_ptr = command;
-	strncpy(command_ptr, compiler_path, strlen(compiler_path));
-	command_ptr += strlen(compiler_path);
-
-	strncpy(command_ptr, compiler_flag, strlen(compiler_flag));
-	command_ptr += strlen(compiler_flag);
-
-	strncpy(command_ptr, c_file, strlen(c_file));
-	command_ptr += strlen(c_file);
-	*command_ptr = ' ';
-	command_ptr++;
-
-	strncpy(command_ptr, out_cmd, strlen(out_cmd));
-	command_ptr += strlen(out_cmd);
-
-	*command_ptr = '\0';
-	// printf("%s\n", command);
-	int ret = system(command);
-
-	// write the name of the library back
-	strcpy(lib_path, "/tmp/measuresuite.so");
+	char command[128];
+	snprintf(command, sizeof(command),
+	         "cc -O3 -march=native -shared -fPIC -o %s %s", lib_path, c_file);
+	const int ret = system(command);
+	unlink(c_file);
+	if (ret != 0) {
+		unlink(lib_path);
+	}
 	return ret;
 }
 
-/// \param c code code which will be compile to a library
-/// \param asm code corresponding to the c code
+/// compiles `c_code`, and measures it against `asm_code`. Prints the json.
+/// \param c_code[in]: c code, which will be compiled to a library
+/// \param asm_code[in]: assembly (intel syntax) corresponding to the c code
+/// \param symbol[in]: name of the function in `c_code`
+/// \return 0 on success
 int bench(const char *c_code,
 		  const char *asm_code,
 		  const char *symbol,
           const int arg_width,
 		  const int arg_num_in,
 		  const int arg_num_out) {
-	ARG arg;
-	arg.arg_width = arg_width;
-	arg.arg_num_in = arg_num_in;
-	arg.arg_num_out = arg_num_out;
-	arg.chunksize = 0;
-	arg.num_batches = 2;
-	arg.batch_size = 2;
+	const int num_batches = 31, batch_size = 150; // `ms` defaults
 
-	// just some funny debugging:
-	//printf("%s %s %s\n", c_code, asm_code, symbol);
-	printf("%d %d %d\n", arg_width, arg_num_in, arg_num_out);
-
-	char lib_path[256];
+	char lib_path[32];
 	if (compile_c_code(lib_path, c_code) != 0) {
-		printf("ERROR: bench: could not compile the c_code");
+		fprintf(stderr, "ERROR: bench: could not compile the c_code\n");
 		return 1;
 	}
 
-    // TODO
-	// if (bench_lib(lib_path, asm_code, symbol, &arg) != 0) {
-	// 	printf("ERROR: bench: could not bench\n");
-	// 	return 1;
-	// }
+	int ret = 0, id_c = -1, id_asm = -1; // -1: load into a new function
+	measuresuite_t ms = NULL;
+	if (ms_initialize(&ms, arg_width, arg_num_in, arg_num_out)) {
+		fprintf(stderr, "ERROR: bench: could not initialize measuresuite\n");
+		unlink(lib_path);
+		return 2;
+	}
 
-	return 0;
+	if (ms_load_file(ms, SHARED_OBJECT, lib_path, symbol, &id_c) ||
+	    ms_load_data(ms, ASM, (const uint8_t *)asm_code, strlen(asm_code),
+	                 NULL, &id_asm) ||
+	    ms_measure(ms, batch_size, num_batches)) {
+		error_handling_helper(ms);
+		ret = 3;
+	} else {
+		const char *json = NULL;
+		size_t json_len = 0;
+		ms_get_json(ms, &json, &json_len);
+		printf("%s\n", json);
+	}
+
+	if (ms_terminate(ms)) {
+		ret = 4;
+	}
+	unlink(lib_path);
+	return ret;
 }
 
 
@@ -282,12 +294,11 @@ int bench(const char *c_code,
 /// add rax, [rdx]
 /// mov [rdi], rax
 /// ret
-/// "
+/// " add_two_numbers 1 2 1
 ///
 int main(int argc, char *argv[]) {
 	if (argc != 7) {
-		printf("arguments:`c_code` `asm_code`, `target`, `arg_width`, `arg_num_in`, `arg_num_out`\n");
-		printf("or: --test");
+		printf("arguments: `c_code` `asm_code` `target` `arg_width` `arg_num_in` `arg_num_out`\n");
 		return 1;
 	}
 

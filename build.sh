@@ -1,38 +1,29 @@
 #!/usr/bin/env bash
-# make sure everything is there
-git submodule update --init
+set -euo pipefail
+cd "$(dirname "$0")"
+# make sure the submodules are there (no-op outside of a git checkout)
+git submodule update --init 2>/dev/null || true
 
-# go into the main directory
+# go into the package directory
 cd src/MeasureSuiteCommandLine
 
 # build assemblyline
 cd deps/AssemblyLine
 ./autogen.sh
-./configure
+# libmeasuresuite.so links the static libassemblyline.a, so it must be PIC
+./configure --with-pic
 make 
 cd ../../
 
 # build MeasureSuite
 cd deps/MeasureSuite
-git apply < ../measuresuite.patch
+# start from the upstream sources, so an updated patch always applies
+git checkout -- . 2>/dev/null || true
+git apply --reverse --check ../measuresuite.patch 2>/dev/null || git apply ../measuresuite.patch
+# the top-level Makefile never rebuilds the library, so build it first
+make -C lib libmeasuresuite.a libmeasuresuite.so
 make
 cd ../../
-
-# build local project
-#mkdir -p build
-#cd build 
-#cmake ..
-#make 
-#cd ..
-
-# build tests
-cc test/c/test.c -c -o test/test.o
-cc test/c/test2.c -c -o test/test2.o
-cc test/test.o -shared -o test/test.so
-
-#cc test/c/test.c -c -o build/test/test.o
-#cc test/c/test2.c -c -o build/test/test2.o
-#cc build/test/test.o -shared -o build/test/test.so
 
 # going back to the main project directory (not package directory)
 cd ../..

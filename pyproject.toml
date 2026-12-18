@@ -1,47 +1,42 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "MeasureSuiteCommandLine"
-version = "0.3.0"
-description = "Measure Code"
+dynamic = ["version"]
+description = "Python wrapper around the MeasureSuite cycle-counting tool"
 readme = "README.md"
-requires-python = ">=3.8"
-license-files = ["LICENSE"]
-
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
 authors = [
   { name = "FloydZ", email = "floyd.zweydinger+github@rub.de" }
 ]
+dependencies = []
+keywords = ["MeasureSuite", "Measure"]
 
-maintainers = [
-  { name = "FloydZ", email = "floyd.zweydinger+github@rub.de" }
-]
-
-keywords = [
-    "MeasureSuite",
-    "Measure"
-]
-classifiers = [
-    "Programming Language :: Python :: 3",
-    "Development Status :: 4 - Beta"
-]
-
-dependencies = [
-    "pycparser"
-]
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
 
 [project.urls]
+"Homepage" = "https://github.com/FloydZ/MeasureSuiteCommandLine"
 "Repository" = "https://github.com/FloydZ/MeasureSuiteCommandLine"
 
-[project.scripts]
-sample = "sample:main"
-
 [tool.setuptools]
-include-package-data = true 
-package-data = { "MeasureSuiteCommandLine" = ["./deps/MeasureSuite/ms"] }
-[packages.find]
-where = ["src"]
-include = ["deps", "src"]
-exclude = ["tests"]
+packages = ["MeasureSuiteCommandLine"]
+package-dir = { "" = "src" }
+# the `ms` binary built by `build.sh` is shipped inside the package
+package-data = { "MeasureSuiteCommandLine" = ["deps/MeasureSuite/ms"] }
 
+[tool.setuptools.dynamic]
+version = { attr = "MeasureSuiteCommandLine.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["src/MeasureSuiteCommandLine/test"]
+
+[tool.ruff]
+extend-exclude = ["src/MeasureSuiteCommandLine/deps"]
+line-length = 127
+
+[tool.ruff.lint]
+select = ["E", "F"]

@@ -15,25 +15,24 @@ jobs:
       with:
         submodules: recursive
 
-    - name: Install dependencies
-      run: |
-        sudo apt-get install -y autoconf automake libtool pkg-config
-        python -m pip install --upgrade pip
-        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-        pip install setuptools
-    
     - name: Set up Python
-      uses: actions/setup-python@v3
+      uses: actions/setup-python@v5
       with:
         python-version: '3.x'
 
-    - name: Install pip 
+    - name: Install dependencies
       run: |
+        sudo apt-get update && sudo apt-get install -y autoconf automake libtool pkg-config
         python -m pip install --upgrade pip
         pip install build
 
+    - name: Build MeasureSuite
+      run: ./build.sh
+
+    # the wheel ships the `ms` binary, so it is built from the checkout
+    # (with submodules), not from the sdist
     - name: Build package
-      run: python -m build
+      run: python -m build --wheel
 
     - name: Publish package distributions to PyPI
       uses: pypa/gh-action-pypi-publish@release/v1
