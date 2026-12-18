@@ -40,6 +40,13 @@ def test_gas_assembly_file():
     assert d.stats.numFunctions == 1
 
 
+def test_c_with_constant_table():
+    # .rodata needs relocations, which `ms` does not apply when loading a .o
+    b, d = MS([str(TEST_DIR / "c" / "rodata.c")]).run()
+    assert b
+    assert d.stats.numFunctions == 1
+
+
 def test_path_objects():
     b, _ = MS([Path(ASM)]).run()
     assert b

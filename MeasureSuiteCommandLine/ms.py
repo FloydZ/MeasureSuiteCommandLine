@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Union, List, Tuple
 import subprocess
 from types import SimpleNamespace
-from .helper import _check_if_files_exists, _compile, _write_tmp_file
+from .helper import _check_if_files_exists, _compile, _global_function, _write_tmp_file
 
 
 class MS:
@@ -75,14 +75,22 @@ class MS:
 
             # compile given c/gas files, `ms` only accepts .o/.so/.asm/.bin
             if file_extension in (".c", ".s"):
-                b, object_file = _compile(file)
+                b, shared_object = _compile(file)
                 if not b:
                     self.__error = True
                     return
-                self.__files[i] = object_file
+                self.__files[i] = shared_object
 
-        if len(symbol_) > 0:
-            self.symbol(symbol_)
+                # `ms` needs the symbol to load a .so
+                if len(self.__symbol) == 0:
+                    self.__symbol = _global_function(shared_object)
+                    if len(self.__symbol) == 0:
+                        self.__error = True
+                        logging.error("%s: cannot find a unique function, pass `symbol_`", file)
+                        return
+
+        if len(self.__symbol) > 0:
+            self.symbol(self.__symbol)
 
     def execute(self) -> Tuple[bool, SimpleNamespace]:
         """
