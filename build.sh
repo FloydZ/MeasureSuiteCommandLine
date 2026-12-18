@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
 
 # build assemblyline
 cd deps/AssemblyLine
@@ -9,21 +11,7 @@ cd ../../
 
 # build MeasureSuite
 cd deps/MeasureSuite
-git apply < ../measuresuite.patch
+# apply the patch only once
+git apply --reverse --check ../measuresuite.patch 2>/dev/null || git apply ../measuresuite.patch
 make
 cd ../../
-
-# build local project
-mkdir -p build
-cd build 
-cmake ..
-make 
-cd ..
-
-# build tests
-cc test/c/test.c -c -o test/test.o
-cc test/c/test2.c -c -o test/test2.o
-
-cc test/c/test.c -c -o build/test/test.o
-cc test/c/test2.c -c -o build/test/test2.o
-cc build/test/test.o -shared -o build/test/test.so

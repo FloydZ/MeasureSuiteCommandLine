@@ -1,25 +1,38 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "MeasureSuiteCommandLine"
-version = "0.1.0"
-description = "Control all Build Systems"
+dynamic = ["version"]
+description = "Python wrapper around the MeasureSuite cycle-counting tool"
 readme = "README.md"
-requires-python = ">=3.8"
-license = { text = "MIT" }
-
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
 authors = [
   { name = "FloydZ", email = "floyd.zweydinger+github@rub.de" }
 ]
-
-maintainers = [
-  { name = "FloydZ", email = "floyd.zweydinger+github@rub.de" }
-]
-
 dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
 
 [project.urls]
 "Homepage" = "https://github.com/FloydZ/MeasureSuiteCommandLine"
 "Repository" = "https://github.com/FloydZ/MeasureSuiteCommandLine"
 
-[build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+[tool.setuptools]
+packages = ["MeasureSuiteCommandLine"]
+
+[tool.setuptools.dynamic]
+version = { attr = "MeasureSuiteCommandLine.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+
+[tool.ruff]
+extend-exclude = ["deps"]
+line-length = 127
+
+[tool.ruff.lint]
+select = ["E", "F"]

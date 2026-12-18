@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 from typing import Union, List, Tuple
-from subprocess import Popen, PIPE, STDOUT
+import subprocess
 from types import SimpleNamespace
 from .helper import _check_if_files_exists, _compile, _write_tmp_file
 
@@ -15,7 +15,9 @@ class MS:
     """
     wrapper around the `ms` binary
     """
-    BINARY_PATH = "deps/MeasureSuite/ms"
+    BINARY_PATH = os.environ.get(
+        "MS_BINARY",
+        str(Path(__file__).resolve().parent.parent / "deps" / "MeasureSuite" / "ms"))
 
     def __init__(self, files: Union[List[str], List[Path]],
                  symbol_: str = ""):
@@ -27,8 +29,8 @@ class MS:
         :param symbol_: name of the function to execute. 
             Mandatory in case a shared object is passed
         """
-        self.__symbol = ""
-        self.__supported_file_types = [".so", ".o", ".c", ".asm", ".s"]
+        self.__symbol = symbol_
+        self.__supported_file_types = [".so", ".o", ".bin", ".c", ".asm", ".s"]
         self.__cycles = []
         self.__cmd = []
         self.__files: List[str] = []
@@ -45,20 +47,17 @@ class MS:
             return
 
 
-        self.__files = files
-
-        # translate everything to "str"
-        for i, file in enumerate(files):
-            if not os.path.isfile(file):
-                b, f = _write_tmp_file(file, ".asm")
+        # translate everything to "str", raw assembly is written to a file
+        for file in files:
+            if isinstance(file, Path):
+                file = str(file.absolute())
+            elif not os.path.isfile(file):
+                b, file = _write_tmp_file(file, ".asm")
                 if not b:
                     self.__error = True
-                    print("could not write assembly")
+                    logging.error("could not write assembly")
                     return
-                self.__files[i] = f
-
-            if isinstance(file, Path):
-                self.__files[i] = str(file.absolute())
+            self.__files.append(file)
 
         # check if files exist
         result, _ = _check_if_files_exists(self.__files, self.__supported_file_types)
@@ -67,15 +66,15 @@ class MS:
             return
 
         # check if input is correct
-        for i, file in enumerate(files):
+        for i, file in enumerate(self.__files):
             _, file_extension = os.path.splitext(file)
             if file_extension == ".so" and len(self.__symbol) == 0:
                 self.__error = True
                 logging.error(".so library but no symbol given")
                 return
 
-            # compile given c files
-            if file_extension == ".c":
+            # compile given c/gas files, `ms` only accepts .o/.so/.asm/.bin
+            if file_extension in (".c", ".s"):
                 b, object_file = _compile(file)
                 if not b:
                     self.__error = True
@@ -85,7 +84,7 @@ class MS:
         if len(symbol_) > 0:
             self.symbol(symbol_)
 
-    def execute(self) -> Tuple[bool, dict]:
+    def execute(self) -> Tuple[bool, SimpleNamespace]:
         """
         executes the internal command
         :return 
@@ -110,20 +109,13 @@ class MS:
             assert isinstance(c, str)
 
         logging.debug(cmd)
-        with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True,
-                   text=True, encoding="utf-8") as p:
-            p.wait()
-            assert p.stdout
-            data = p.stdout.read()
+        p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if p.returncode != 0:
+            logging.error("MS: couldn't execute: %s\n%s%s",
+                          " ".join(cmd), p.stdout, p.stderr)
+            return (False, {})
 
-            if p.returncode != 0:
-                cmd = " ".join(cmd)
-                logging.error("MS: {data}, couldn't execute: {data}")
-                print("MS: {data}, couldn't execute: {data}")
-                return (False, {})
-
-        data = str(data).replace("b'", "").replace("\\n'", "").lstrip()
-        data = json.loads(data, object_hook=lambda d: SimpleNamespace(**d))
+        data = json.loads(p.stdout, object_hook=lambda d: SimpleNamespace(**d))
         data.cycles = [[float(b) for b in a] for a in data.cycles]
 
         self.__cycles = data.cycles
@@ -133,63 +125,38 @@ class MS:
         data.medians = [sorted(a)[len(a) // 2] for a in self.__cycles]
         return (True, data)
 
-    def run(self) -> Tuple[bool, dict]:
+    def run(self) -> Tuple[bool, SimpleNamespace]:
         """simple helper around execute"""
         return self.execute()
 
     def width(self, number: int) -> "MS":
         """ Number of elements in each array. Defaults to 10. """
-        if number < 0:
-            logging.error(number, "is negative")
-            return self
-
-        self.__cmd.append("--width " + str(number))
-        return self
+        return self._option("--width", number)
 
     def output(self, output: int) -> "MS":
         """
         Number of out-arrays. Defaults to 2.
         """
-        if output < 0:
-            logging.error(output, "is negative")
-            return self
-
-        self.__cmd.append("--out " + str(output))
-        return self
+        return self._option("--out", output)
 
     def input(self, inp: int) -> "MS":
         """
         Number of in-arrays. Defaults to 2.
         """
-        if inp < 0:
-            logging.error(inp, "is negative")
-            return self
-
-        self.__cmd.append("--in " + str(input))
-        return self
+        return self._option("--in", inp)
 
     def num_batches(self, number: int) -> "MS":
         """
         Number of batches to measure (=number of elements in each of the result
         json's cycles-property.) Defaults to 31.
         """
-        if number < 0:
-            logging.error(number, "is negative")
-            return self
-
-        self.__cmd.append("--num_batches " + str(number))
-        return self
+        return self._option("--num_batches", number)
 
     def batch_size(self, batch: int) -> "MS":
         """
         Number of iterations of each function per batch. Defaults to 150.
         """
-        if batch < 0:
-            logging.error(batch, "is negative")
-            return self
-
-        self.__cmd.append("--batch_size " + str(batch))
-        return self
+        return self._option("--batch_size", batch)
 
     def symbol(self, symbol: str) -> "MS":
         """
@@ -199,7 +166,16 @@ class MS:
         files if `symbol` omitted.
         """
         self.__symbol = symbol
-        self.__cmd.append("--symbol " + symbol)
+        self.__cmd += ["--symbol", symbol]
+        return self
+
+    def _option(self, flag: str, number: int) -> "MS":
+        """ appends `flag number` to the command, ignores negative numbers """
+        if number < 0:
+            logging.error("%s: %d is negative", flag, number)
+            return self
+
+        self.__cmd += [flag, str(number)]
         return self
 
     def check(self):
@@ -215,4 +191,5 @@ class MS:
 
     def __version__(self):
         """ returns the version """
-        return "1.0.0"
+        from . import __version__
+        return __version__
