@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 # build assemblyline
 cd deps/AssemblyLine
 ./autogen.sh
-./configure
+# libmeasuresuite.so links the static libassemblyline.a, so it must be PIC
+./configure --with-pic
 make 
 cd ../../
 
